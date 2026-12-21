@@ -21,6 +21,8 @@ import TitleTab from './admin/tabs/TitleTab';
 import ClassTab from './admin/tabs/ClassTab';
 import ReportTab from './admin/tabs/ReportTab';
 
+const GraduationAdmin = React.lazy(() => import('../features/graduation/GraduationAdmin'));
+
 // --- Styled Components ---
 const AdminWrapper = styled.div`
   display: flex; gap: 2rem; padding: 2rem; max-width: 1400px; margin: 0 auto; font-family: sans-serif; align-items: flex-start;
@@ -28,9 +30,15 @@ const AdminWrapper = styled.div`
 `;
 const Sidebar = styled.nav`
   width: 220px; flex-shrink: 0; background-color: #f9f9f9; padding: 1.5rem; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); position: sticky; top: 2rem;
-  @media (max-width: 768px) { width: 100%; position: static; top: auto; }
+  @media (max-width: 768px) {
+    width: 100%; position: static; top: auto;
+    ${props => props.$graduation && 'display: none;'}
+  }
 `;
-const MainContent = styled.main`flex-grow: 1;`;
+const MainContent = styled.main`
+  flex-grow: 1;
+  ${props => props.$graduation && 'min-width: 0; width: 100%;'}
+`;
 const NavList = styled.ul`list-style: none; padding: 0; margin: 0;`;
 const NavItem = styled.li`margin-bottom: 0.5rem;`;
 const NavButton = styled.button`
@@ -543,7 +551,7 @@ function AdminPage() {
     // 브라우저 뒤로가기/앞으로가기 시 URL :tab 파라미터로 activeMenu 동기화
     useEffect(() => {
         if (!tab) return;
-        const validTabs = ['mission', 'social', 'student', 'shop', 'league', 'title', 'quiz', 'class', 'gift'];
+        const validTabs = ['mission', 'social', 'student', 'shop', 'league', 'title', 'quiz', 'class', 'gift', 'graduation'];
         if (validTabs.includes(tab)) {
             setActiveMenu(tab);
         }
@@ -567,6 +575,13 @@ function AdminPage() {
     };
 
     const renderContent = () => {
+        if (activeMenu === 'graduation') {
+            return (
+                <React.Suspense fallback="졸업 네컷 관리 준비 중…">
+                    <GraduationAdmin key={classId} />
+                </React.Suspense>
+            );
+        }
         if (activeMenu === 'mission') {
             return <MissionTab missionSubMenu={missionSubMenu} setModalImageSrc={setModalImageSrc} onNavigateToHistory={handleNavigateToHistory} preselectedMissionId={preselectedMissionId} />;
         }
@@ -626,7 +641,7 @@ function AdminPage() {
         <>
             <ImageModal src={modalImageSrc?.src} rotation={modalImageSrc?.rotation} onClose={() => setModalImageSrc(null)} />
             <AdminWrapper>
-                <Sidebar>
+                <Sidebar $graduation={activeMenu === 'graduation'}>
                     <NavList>
                         <NavItem>
                             <NavButton $active={activeMenu === 'mission'} onClick={() => handleMenuClick('mission')}>미션/퀘스트 관리</NavButton>
@@ -679,6 +694,9 @@ function AdminPage() {
                             )}
                         </NavItem>
                         <NavItem>
+                            <NavButton $active={activeMenu === 'graduation'} onClick={() => handleMenuClick('graduation')}>📸 졸업 네컷 관리</NavButton>
+                        </NavItem>
+                        <NavItem>
                             <NavButton $active={activeMenu === 'shop'} onClick={() => handleMenuClick('shop')}>상점 관리</NavButton>
                             {activeMenu === 'shop' && (
                                 <SubNavList>
@@ -712,8 +730,8 @@ function AdminPage() {
                         </NavItem>
                     </NavList>
                 </Sidebar>
-                <MainContent>
-                    <Title>👑 관리자 대시보드</Title>
+                <MainContent $graduation={activeMenu === 'graduation'}>
+                    {activeMenu !== 'graduation' && <Title>👑 관리자 대시보드</Title>}
                     {renderContent()}
                 </MainContent>
             </AdminWrapper>

@@ -1,7 +1,7 @@
 // src/App.jsx
 
 import React, { useEffect, useState, useMemo } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation, Link } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useMatch, Link } from 'react-router-dom';
 import { useLeagueStore, useClassStore } from './store/leagueStore';
 import { onAuthStateChanged } from "firebase/auth";
 import { auth, db } from './api/firebase';
@@ -46,6 +46,44 @@ import RandomTeamBattlePage from './features/battle/RandomTeamBattlePage.jsx';
 import TeamBattlePage from './features/battle/TeamBattlePage.jsx';
 import NoticePage from './pages/NoticePage.jsx';
 import TermsPage from './pages/TermsPage';
+
+const GraduationPage = React.lazy(() => import('./features/graduation/GraduationPage'));
+const GraduationBoard = React.lazy(() => import('./features/graduation/GraduationBoard'));
+
+function OutsideGraduationBoard({ children }) {
+  return useMatch('/graduation/board') ? null : children;
+}
+
+const EventNavigation = styled.div`
+  &, .league-header { display: contents; }
+  nav { display: none; }
+  @media (max-width: 768px) {
+    .league-header { display: none; }
+    nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: white;
+      padding: 4px 14px;
+    }
+    nav a { color: #163854; font-weight: 800; padding: 12px 4px; text-decoration: none; }
+  }
+`;
+
+function RouteHeader({ user }) {
+  const admin = useMatch('/admin/graduation');
+  const student = useMatch('/graduation');
+  if (!admin && !student) return <Auth user={user} />;
+  return (
+    <EventNavigation>
+      <div className="league-header"><Auth user={user} /></div>
+      <nav aria-label="졸업 네컷 바로가기">
+        <Link to="/">← 우리반 리그</Link>
+        {admin ? <Link to="/admin/mission">관리 메뉴</Link> : <Link to="/profile">내 프로필</Link>}
+      </nav>
+    </EventNavigation>
+  );
+}
 
 const GlobalBackground = createGlobalStyle`
   body {
@@ -240,12 +278,14 @@ function App() {
       <RouteScopedMatchListener />
       <GlobalBackground $themeColor={themeColor} />
       <AppWrapper>
-        {currentUser && <Auth user={currentUser} />}
-        {currentUser && <RandomBattleMatchModal />}
-        <AttendanceModal />
-        <PetGiftModal />
-        {pointAdjustmentNotification && <PointAdjustmentModal />}
-        <PatchNoteModal isOpen={isPatchNoteModalOpen} onClose={() => setIsPatchNoteModalOpen(false)} />
+        <OutsideGraduationBoard>
+          {currentUser && <RouteHeader user={currentUser} />}
+          {currentUser && <RandomBattleMatchModal />}
+          <AttendanceModal />
+          <PetGiftModal />
+          {pointAdjustmentNotification && <PointAdjustmentModal />}
+          <PatchNoteModal isOpen={isPatchNoteModalOpen} onClose={() => setIsPatchNoteModalOpen(false)} />
+        </OutsideGraduationBoard>
         <MainContent>
           <Routes>
             {/* ★ [핵심] 로그인이 되었는데 초대코드가 있으면 Dashboard를 띄우지 않고 바로 Join으로 보냅니다. */}
@@ -257,6 +297,12 @@ function App() {
             <Route path="/join" element={currentUser ? <JoinPage /> : <Navigate to="/" replace />} />
             <Route path="/access-denied" element={<AccessDenied />} />
             <Route path="/broadcast" element={<BroadcastPage />} />
+            <Route path="/graduation" element={
+              <ProtectedRoute><React.Suspense fallback="촬영 일정 확인 중…"><GraduationPage /></React.Suspense></ProtectedRoute>
+            } />
+            <Route path="/graduation/board" element={
+              <ProtectedRoute><React.Suspense fallback="현황판 준비 중…"><GraduationBoard /></React.Suspense></ProtectedRoute>
+            } />
 
             <Route path="/league" element={<ProtectedRoute><HomePage /></ProtectedRoute>} />
             <Route path="/league/teams/:teamId" element={<ProtectedRoute><TeamDetailPage /></ProtectedRoute>} />
@@ -290,7 +336,9 @@ function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </MainContent>
-        <Footer onVersionClick={() => setIsPatchNoteModalOpen(true)} />
+        <OutsideGraduationBoard>
+          <Footer onVersionClick={() => setIsPatchNoteModalOpen(true)} />
+        </OutsideGraduationBoard>
       </AppWrapper>
     </BrowserRouter>
   );

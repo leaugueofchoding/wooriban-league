@@ -10,6 +10,7 @@ import { useLeagueStore, useClassStore } from '../../store/leagueStore';
 import { auth, listenQuests } from '../../api/firebase';
 import { emblemMap } from '../../utils/emblemMap';
 import defaultEmblem from '../../assets/default-emblem.png';
+import GraduationLink from '../../features/graduation/GraduationLink';
 
 // --- Styled Components ---
 const float = keyframes` 0% { transform: translateY(0px); } 50% { transform: translateY(-8px); } 100% { transform: translateY(0px); } `;
@@ -235,6 +236,7 @@ function DashboardSimpleMode({
             <QuickBtn to="/suggestions" $themeColor="#339af0"><span className="icon-emoji">💌</span><span className="label">건의함</span><span className="icon-bg">💌</span></QuickBtn>
           </QuickMenuGrid>
         </HeroSection>
+        <GraduationLink />
 
         <MainGrid>
           {/* ▼ 미션 + 퀘스트 동적 분할 적용 위젯 ▼ */}

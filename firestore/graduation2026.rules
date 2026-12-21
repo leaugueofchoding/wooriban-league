@@ -1,0 +1,227 @@
+// 기존 match /databases/{database}/documents 안의 로그인 사용자 전체 허용 블록만 교체.
+// /battles/{battleId}와 외곽 선언은 그대로 둔다. 전체 규칙 파일로 사용하지 않는다.
+function graduationClassAdmin(cid) {
+  let school = /databases/$(database)/documents/classes/$(cid);
+  let event = /databases/$(database)/documents/graduation2026/$(cid);
+  let uid = request.auth.uid;
+  let id = exists(event) ? get(event).data.links.get(uid, uid) : uid;
+  let member = /databases/$(database)/documents/classes/$(cid)/players/$(id);
+  return (exists(school) && get(school).data.get('adminId', '') == uid)
+    || (exists(member) && get(member).data.authUid == uid && get(member).data.get('role', '') == 'admin');
+}
+
+match /{top}/{rest=**} {
+  allow read: if request.auth != null && top != 'graduation2026';
+  allow write: if request.auth != null && !(top in ['graduation2026', 'classes']);
+}
+
+// 기존 collectionGroup 조회 경로. 행사 문서에는 이 컬렉션 이름을 사용하지 않는다.
+match /{path=**}/players/{id} { allow list: if request.auth != null; }
+match /{path=**}/contributions/{id} { allow list: if request.auth != null; }
+match /{path=**}/myRoomComments/{id} { allow list: if request.auth != null; }
+match /{path=**}/comments/{id} { allow list: if request.auth != null; }
+
+// 행사 권한의 근거인 학급 소유자, 회원 ID, 계정 연결, 역할만 보호한다.
+match /classes/{cid} {
+  // 학급 원본이 없어져도 이전 행사 자료의 소유권을 제3자가 가져갈 수 없다.
+  allow create: if request.auth != null && request.resource.data.adminId == request.auth.uid
+    && (!exists(/databases/$(database)/documents/graduation2026/$(cid)) || graduationClassAdmin(cid));
+  allow update: if request.auth != null
+    && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['adminId'])
+      || resource.data.get('adminId', '') == request.auth.uid);
+  allow delete: if request.auth != null && resource.data.get('adminId', '') == request.auth.uid;
+  match /players/{pid} {
+    allow create: if request.auth != null && (graduationClassAdmin(cid)
+      || (pid == request.auth.uid && request.resource.data.authUid == request.auth.uid
+        && request.resource.data.get('id', pid) == pid && request.resource.data.role == 'player'));
+    allow update: if request.auth != null
+      && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['id', 'authUid', 'role'])
+        || graduationClassAdmin(cid));
+    allow delete: if request.auth != null && graduationClassAdmin(cid);
+    match /{sub}/{rest=**} { allow write: if request.auth != null; }
+  }
+  match /{sub}/{rest=**} { allow write: if request.auth != null && sub != 'players'; }
+}
+
+match /graduation2026/{classId} {
+  function eventPath() {
+    return /databases/$(database)/documents/graduation2026/$(classId);
+  }
+  function eventData() {
+    return get(eventPath()).data;
+  }
+  function playerId() {
+    return exists(eventPath()) ? eventData().links.get(request.auth.uid, request.auth.uid) : request.auth.uid;
+  }
+  function playerPath(id) {
+    return /databases/$(database)/documents/classes/$(classId)/players/$(id);
+  }
+  function linked(id) {
+    return exists(playerPath(id)) && get(playerPath(id)).data.authUid == request.auth.uid;
+  }
+  function owner() {
+    let path = /databases/$(database)/documents/classes/$(classId);
+    return exists(path) && get(path).data.get('adminId', '') == request.auth.uid;
+  }
+  function teacher() {
+    return request.auth != null && graduationClassAdmin(classId);
+  }
+  function publisher() {
+    let id = getAfter(eventPath()).data.links.get(request.auth.uid, request.auth.uid);
+    return teacher() || (!exists(eventPath()) && linked(id) && get(playerPath(id)).data.get('role', '') == 'admin');
+  }
+  function participant() {
+    return request.auth != null && exists(eventPath()) && eventData().enabled
+      && request.auth.uid in eventData().links && playerId() in eventData().participantIds && linked(playerId())
+      && !(get(playerPath(playerId())).data.get('role', '') in ['admin', 'teacher'])
+      && !owner();
+  }
+  function requestPath(id) {
+    return /databases/$(database)/documents/graduation2026/$(classId)/requests/$(id);
+  }
+  function directoryPath() {
+    return /databases/$(database)/documents/graduation2026/$(classId)/views/directory;
+  }
+  function submissionPath() {
+    return /databases/$(database)/documents/graduation2026/$(classId)/guards/submission;
+  }
+  function validEvent(data) {
+    let fields = ['version', 'enabled', 'open', 'anonymous', 'minutes', 'links',
+        'participantIds', 'excludedIds', 'teams', 'queue'];
+    return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+      && data.enabled is bool && data.open is bool && data.anonymous is bool
+      && (data.enabled || !data.open) && data.minutes is int && data.minutes >= 1 && data.minutes <= 60
+      && data.links is map && data.teams is list && data.queue is map
+      && data.participantIds is list && data.participantIds.size() == data.participantIds.toSet().size()
+      && data.excludedIds is list && data.excludedIds.hasOnly(data.participantIds);
+  }
+
+  // 교사 전용 원본. 최초 설정 전의 빈 문서는 구형 연결 계정도 확인할 수 있다.
+  allow get: if request.auth != null && (resource == null || teacher());
+  allow create: if request.auth != null && validEvent(request.resource.data)
+    && publisher()
+    && request.resource.data.version == 1;
+  allow update: if teacher() && validEvent(request.resource.data)
+    && request.resource.data.version == resource.data.version + 1;
+
+  match /views/settings {
+    allow get: if request.auth != null && (linked(playerId()) || owner());
+    allow create, update: if publisher() && request.resource.data.keys().hasOnly(['enabled', 'open'])
+      && request.resource.data.enabled == getAfter(eventPath()).data.enabled
+      && request.resource.data.open == getAfter(eventPath()).data.open;
+  }
+  match /views/board {
+    allow get: if eventData().enabled && (teacher() || participant());
+    allow create, update: if publisher()
+      && request.resource.data.keys().hasOnly(['order', 'waiting', 'current', 'done', 'canceled', 'minutes', 'anonymous', 'cards'])
+      && request.resource.data.cards.size() <= 3;
+  }
+  match /schedules/{id} {
+    allow get: if request.auth != null && eventData().enabled && linked(id)
+      && (resource == null || !resource.data.active || (id == playerId() && participant()));
+    allow create, update: if publisher() && request.resource.data.keys().hasOnly(['active', 'basic']);
+  }
+  match /views/directory {
+    function ownPreference(before, after) {
+      return after.diff(before).affectedKeys().hasOnly(['ids']) && after.ids is list
+        && after.ids.size() == after.ids.toSet().size()
+        && after.ids.toSet().difference(before.ids.toSet()).hasOnly([playerId()])
+        && before.ids.toSet().difference(after.ids.toSet()).hasOnly([playerId()]);
+    }
+    allow get: if request.auth != null && (resource == null || teacher() || participant());
+    allow create: if publisher();
+    allow update: if teacher() || (participant() && ownPreference(resource.data, request.resource.data));
+  }
+
+  // 기존 재귀 허용 규칙이 남았는지 확인하는 빈 경로. 실제 문서는 만들지 않는다.
+  match /guards/rulesRequired { allow read, write: if false; }
+
+  // 명단 변경과 새 신청이 겹치는 경우를 감지한다. 학생은 다른 신청의 ID나 시각을 읽지 못한다.
+  match /guards/submission {
+    function submitting(data) {
+      let path = requestPath(data.teamId);
+      let team = getAfter(path).data;
+      return data.keys().hasOnly(['teamId', 'at']) && data.at == request.time
+        && team.leader == playerId() && team.status == 'asking'
+        && (!exists(path) || team.revision == get(path).data.revision + 1);
+    }
+    allow get: if teacher();
+    allow create, update: if participant() && eventData().open && submitting(request.resource.data);
+  }
+
+  // 한 학생의 대표 신청과 동의는 모두 같은 문서의 세 자리를 사용한다.
+  match /claims/{id} {
+    function retainedOrReleased(old, ids, index) {
+      return old.size() <= index || old[index] in ids || !(id in get(requestPath(old[index])).data.accepted);
+    }
+    function validClaim(old, data) {
+      return data.keys().hasOnly(['ids', 'last']) && data.ids is list && data.ids.size() <= 3
+        && data.ids.toSet().size() == data.ids.size() && data.last in data.ids
+        && data.last is string && data.last.matches('^[a-zA-Z0-9]{20}$')
+        && data.ids.removeAll([data.last]).hasOnly(old)
+        && retainedOrReleased(old, data.ids, 0) && retainedOrReleased(old, data.ids, 1)
+        && retainedOrReleased(old, data.ids, 2)
+        && id in getAfter(requestPath(data.last)).data.accepted;
+    }
+    allow get: if participant() && playerId() == id;
+    allow create: if participant() && playerId() == id && eventData().open && validClaim([], request.resource.data);
+    allow update: if participant() && playerId() == id && eventData().open && validClaim(resource.data.ids, request.resource.data);
+  }
+
+  match /requests/{teamId} {
+    function hasClaim() {
+      let me = playerId();
+      return teamId in getAfter(/databases/$(database)/documents/graduation2026/$(classId)/claims/$(me)).data.ids;
+    }
+    function pending(data) {
+      return data.status in ['asking', 'pending'];
+    }
+    function validInvitation(data) {
+      let fields = ['leader', 'members', 'accepted', 'status', 'name', 'revision'];
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+        && data.name is string && data.name.size() <= 24 && data.status == 'asking'
+        && data.members is list && data.members.size() >= 2 && data.members.size() <= 5
+        && data.leader in data.members && data.members.size() == data.members.toSet().size()
+        && data.members.hasOnly(eventData().participantIds)
+        && data.members.removeAll([data.leader]).hasOnly(get(directoryPath()).data.ids);
+    }
+    function byLeader(data) {
+      return eventData().open && data.leader == playerId() && data.accepted == [playerId()]
+        && validInvitation(data) && hasClaim()
+        && getAfter(submissionPath()).data.teamId == teamId
+        && getAfter(submissionPath()).data.at == request.time;
+    }
+    function agrees(before, after) {
+      return eventData().open && before.status == 'asking' && !(playerId() in before.accepted)
+        && after.diff(before).affectedKeys().hasOnly(['accepted', 'status'])
+        && after.accepted == before.accepted.concat([playerId()])
+        && after.status == (after.accepted.size() == before.members.size() ? 'pending' : 'asking')
+        && hasClaim();
+    }
+    function closes(before, after) {
+      return after == { 'leader': before.leader, 'members': [before.leader], 'name': before.name,
+        'accepted': [], 'status': 'closed', 'revision': before.revision + 1 };
+    }
+    function studentChange(before, after) {
+      return participant() && playerId() in before.members && pending(before)
+        && (closes(before, after) || agrees(before, after)
+          || (before.leader == playerId() && after.revision == before.revision + 1 && byLeader(after)));
+    }
+    function teacherChange(before, after) {
+      return teacher() && before.status != 'closed' && before.leader == after.leader
+        && after.revision == before.revision + 1
+        && (closes(before, after)
+          || (eventData().enabled && eventData().open && after.accepted == [] && validInvitation(after))
+          || (before.status == 'pending' && before.members.hasOnly(before.accepted)
+            && before.members.hasOnly(eventData().participantIds) && after.status == 'confirmed'
+            && after.diff(before).affectedKeys().hasOnly(['status', 'revision'])
+            && getAfter(eventPath()).data.teams.hasAny([{'kind': 'extra', 'id': teamId,
+              'name': before.name, 'members': before.members}])));
+    }
+    allow get, list: if teacher() || (participant() && playerId() in resource.data.members);
+    allow create: if participant() && teamId.matches('^[a-zA-Z0-9]{20}$')
+      && request.resource.data.revision == 1 && byLeader(request.resource.data);
+    allow update: if studentChange(resource.data, request.resource.data)
+      || teacherChange(resource.data, request.resource.data);
+  }
+}
