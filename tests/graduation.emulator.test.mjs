@@ -47,7 +47,7 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     await deleteAdmin(app);
   });
   const classId = 'test-' + randomUUID();
-  const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'legacy', 'h'];
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'legacy', 'h', 'i'];
   const names = new Map(ids.map((id, i) => [id, '학생' + i]));
   const school = fixture.collection('classes').doc(classId);
   const players = [...ids, 'outsider', 'teacher', 'second'];
@@ -84,7 +84,7 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
   const request = id => teacher.get('requests', id);
   const review = async (type, id, fields = {}) => save({ type, id, revision: (await request(id)).revision, ...fields });
   const queue = (type, fields = {}) => save({ type: 'queue', command: { type, ...fields } });
-  const basics = [0, 2, 4, 6].map(i => ({ id: 'basic' + i, members: ids.slice(i, i + 2), name: '기본' + i }));
+  const basics = [0, 3, 6].map(i => ({ id: 'basic' + i, members: ids.slice(i, i + 3), name: '기본' + i }));
 
   await t.test('전체 허용 규칙이 겹치면 첫 명단을 저장하지 않는다', async () => {
     const cid = 'overlap-' + randomUUID();
@@ -144,7 +144,7 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     const replacement = client('new-account', cid);
     const classroom = fixture.collection('classes').doc(cid);
     await classroom.set({ adminId: 'teacher' });
-    const selected = ['a', 'b'];
+    const selected = ['a', 'b', 'c'];
     for (const id of selected) {
       await classroom.collection('players').doc(id).set({ authUid: id, role: 'player' });
     }
@@ -153,8 +153,9 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     await edit(roster);
     await edit({ type: 'settings', enabled: true, open: true });
     await edit({ type: 'basics', teams: [basics[0]], excludedIds: [] });
-    const id = await leader.apply('b');
+    const id = await leader.apply('b', 'c');
     await friend.reply(id);
+    await client('c', cid).reply(id);
     await edit({ type: 'approve', id, revision: 1 });
     await edit({ type: 'generate', basicsFirst: true });
     await updateDoc(doc(editor.db, 'classes', cid, 'players', 'b'), { authUid: 'new-account' });
@@ -167,7 +168,7 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     await edit(roster);
     await denied(replacement.get('requests', id));
     assert.deepEqual((await replacement.get('schedules', 'b')).basic.members, selected);
-    const next = await leader.apply('b');
+    const next = await leader.apply('b', 'c');
     assert.deepEqual((await replacement.get('requests', next)).accepted, ['a']);
   });
 
@@ -203,12 +204,12 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     await denied(a.get('views', 'board'));
     await config({ enabled: true, open: true });
     await save({ type: 'basics', teams: basics, excludedIds: [] }, second);
-    assert.deepEqual((await b.get('schedules', 'b')).basic.members, ['a', 'b']);
+    assert.deepEqual((await b.get('schedules', 'b')).basic.members, ['a', 'b', 'c']);
     assert.equal((await legacy.get('schedules', 'legacy')).active, true);
     await denied(outsider.get('views', 'board'));
     assert.equal((await a.get('views', 'board')).anonymous, true);
     await denied(outsider.get('views', 'directory'));
-    await assert.rejects(outsider.apply('a'));
+    await assert.rejects(outsider.apply('a', 'b'));
     await denied(a.get());
     await denied(legacy.get());
     await denied(a.get('schedules', 'b'));
@@ -231,7 +232,7 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     await save({ type: 'roster', ids: [...ids, 'outsider'] });
     assert.equal((await outsider.get('schedules', 'outsider')).active, true);
     assert.equal((await a.get('views', 'directory')).ids.includes('b'), false);
-    const id = await c.apply('outsider');
+    const id = await c.apply('outsider', 'a');
     await assert.rejects(save({ type: 'roster', ids }));
     await review('reject', id);
     await save({ type: 'roster', ids });
@@ -242,7 +243,7 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
 
   await t.test('초대 차단, 나만 응답, 팀 수정 시 재동의, 거절 정보 비공개', async () => {
     await b.send('mute', { muted: true });
-    await assert.rejects(a.apply('b'));
+    await assert.rejects(a.apply('b', 'c'), /초대할 수 없는/);
     await denied(updateDoc(a.path('views', 'directory'), { ids }));
     await b.send('mute', { muted: false });
     const id = await a.apply('b', 'legacy');
@@ -272,16 +273,20 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
       batch.set(c.path('guards', 'submission'), { teamId: id, at: serverTimestamp() });
       return batch.commit();
     };
-    for (const invalid of [['c'], ['c', 'c'], ['a', 'b'], ['c', 'outsider'], ids]) {
+    for (const invalid of [['c'], ['c', 'c', 'b'], ['a', 'b', 'd'], ['c', 'a', 'outsider'], ids]) {
       await denied(submit(invalid));
     }
-    await denied(submit(['c', 'b'], ['c', 'b']));
+    await denied(submit(['c', 'a', 'b'], ['c', 'b']));
     await b.send('mute', { muted: true });
-    await denied(submit(['c', 'b']));
+    await denied(submit(['c', 'a', 'b']));
     await b.send('mute', { muted: false });
     await config({ open: false });
-    await denied(submit(['c', 'b']));
+    await denied(submit(['c', 'a', 'b']));
     await config({ open: true });
+    await assert.rejects(c.apply('a'), /네 번째/);
+    await assert.rejects(c.apply('a', 'b', 'd'), /3명/);
+    await denied(submit(['c', 'a']));
+    await denied(submit(['c', 'a', 'b', 'd']));
   });
 
   let approved;
@@ -290,44 +295,85 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     await Promise.all([legacy.reply(approved), b.reply(approved)]);
     assert.equal((await request(approved)).status, 'pending');
     await config({ open: false });
-    await assert.rejects(c.apply('b'));
+    await assert.rejects(c.apply('b', 'a'), /마감/);
     await review('approve', approved);
     await assert.rejects(a.reply(approved, false, 2));
     await denied(updateDoc(a.path('requests', approved), { status: 'asking' }));
     await config({ open: true });
-    await review('edit', approved, { members: ['a', 'legacy'], name: '다시' });
+    await assert.rejects(review('edit', approved, { members: ['a', 'legacy'], name: '다시' }), /네 번째/);
+    await review('edit', approved, { members: ['a', 'legacy', 'b'], name: '다시' });
     assert.deepEqual((await request(approved)).accepted, []);
-    await Promise.all([legacy.reply(approved, true, 3), a.reply(approved, true, 3)]);
+    await Promise.all([legacy, a, b].map(person => person.reply(approved, true, 3)));
     await review('approve', approved);
   });
 
-  await t.test('5명 팀 동시 응답과 세 자리 모두 종료된 뒤의 재신청', async () => {
-    const d = client('d'), f = client('f'), h = client('h');
-    const team = await d.apply('b', 'c', 'f', 'h');
-    await Promise.all([b, c, f, h].map(person => person.reply(team)));
+  await t.test('3인조 동시 응답과 반려·취소 후 자리 재사용', async () => {
+    const d = client('d'), f = client('f');
+    const team = await d.apply('c', 'f');
+    await Promise.all([c, f].map(person => person.reply(team)));
     assert.equal((await request(team)).status, 'pending');
     await review('reject', team);
-    for (let i = 0; i < 2; i++) {
-      const id = await d.apply('f');
-      await f.reply(id, false);
-    }
-    assert.equal((await d.get('claims', 'd')).ids.length, 3);
-    const next = await d.apply('b', 'c', 'f', 'h');
+    const first = await d.apply('c', 'f');
+    const last = await d.apply('e', 'f');
+    assert.equal((await d.get('claims', 'd')).ids.length, 2);
+    await assert.rejects(d.apply('f'), /네 번째/);
+    await f.reply(first, false);
+    await f.reply(last, false);
+    const next = await d.apply('c', 'f');
     assert.deepEqual((await d.get('claims', 'd')).ids, [next]);
     await d.reply(next, false);
   });
 
-  await t.test('서로 다른 기기의 대표 신청과 동의가 겹쳐도 추가팀은 3개', async () => {
+  await t.test('서로 다른 기기에서 대표 신청과 동의가 겹쳐도 3인조 자리를 초과하지 않는다', async () => {
     const otherA = client('a');
-    const invitation = await e.apply('a');
-    const replies = await Promise.allSettled([a.apply('c'), otherA.apply('d'), a.reply(invitation)]);
-    assert.equal(replies.filter(r => r.status === 'fulfilled').length, 2,
+    const invitation = await e.apply('a', 'c');
+    const replies = await Promise.allSettled([a.apply('c', 'd'), otherA.apply('d', 'e'), a.reply(invitation)]);
+    assert.equal(replies.filter(r => r.status === 'fulfilled').length, 1,
       replies.filter(r => r.status === 'rejected').map(r => r.reason.message).join(' / '));
-    assert.match(replies.find(r => r.status === 'rejected').reason.message, /3개/);
+    for (const r of replies.filter(r => r.status === 'rejected')) assert.match(r.reason.message, /승인/);
     const occupied = (await a.get('claims', 'a')).ids;
-    assert.equal(occupied.length, 3);
+    assert.equal(occupied.length, 2);
     assert.ok(occupied.includes(approved));
-    await assert.rejects(otherA.apply('f'));
+    await assert.rejects(otherA.apply('f'), /네 번째/);
+    const released = occupied.find(key => key !== approved);
+    await a.reply(released, false);
+    if (released !== invitation) await e.reply(invitation, false);
+  });
+
+  let third, fourth;
+  await t.test('두 명 모두 세 팀이 확정돼야 네 번째 촬영에 동의 가능하고 동시 신청은 한 번만 된다', async () => {
+    third = await a.apply('b', 'c');
+    await Promise.all([b.reply(third), c.reply(third)]);
+    await assert.rejects(a.apply('b'), /네 번째/);
+    const directApplication = members => {
+      const id = a.api.makeId();
+      const batch = writeBatch(a.db);
+      batch.set(a.path('requests', id), { leader: 'a', members, accepted: ['a'], name: '', revision: 1, status: 'asking' });
+      batch.set(a.path('claims', 'a'), { ids: [approved, third, id], last: id });
+      batch.set(a.path('guards', 'submission'), { teamId: id, at: serverTimestamp() });
+      return batch.commit();
+    };
+    await denied(directApplication(['a', 'b']));
+    await review('approve', third);
+    await assert.rejects(a.apply('b', 'c'), /네 번째/);
+    await denied(directApplication(['a', 'b', 'c']));
+    const early = await a.apply('c');
+    await assert.rejects(c.reply(early), /네 번째/);
+    const forged = writeBatch(c.db);
+    forged.set(c.path('claims', 'c'), { ids: [third, early], last: early });
+    forged.update(c.path('requests', early), { accepted: ['a', 'c'], status: 'pending' });
+    await denied(forged.commit());
+    await a.reply(early, false);
+    const otherA = client('a');
+    const attempt = await Promise.allSettled([a.apply('b'), otherA.apply('b')]);
+    assert.equal(attempt.filter(r => r.status === 'fulfilled').length, 1);
+    assert.match(attempt.find(r => r.status === 'rejected').reason.message, /3개/);
+    fourth = attempt.find(r => r.status === 'fulfilled').value;
+    await b.reply(fourth);
+    await review('approve', fourth);
+    await assert.rejects(review('reject', approved), /2인조/);
+    await assert.rejects(review('edit', third, { members: ['a', 'b', 'd'], name: '' }), /2인조/);
+    await assert.rejects(otherA.apply('f'), /3개/);
     const fakeId = a.api.makeId();
     const batch = writeBatch(a.db);
     batch.set(a.path('claims', 'a'), { ids: [fakeId], last: fakeId });
@@ -336,10 +382,7 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
       leader: 'a', members: ['a', 'f'], name: '', accepted: ['a'], status: 'asking', revision: 1,
     });
     await denied(batch.commit());
-    const released = occupied.find(key => key !== approved);
-    await a.reply(released, false);
-    assert.ok(await a.apply('f'));
-    assert.equal((await a.get('claims', 'a')).ids.length, 3);
+    assert.deepEqual(new Set((await a.get('claims', 'a')).ids), new Set([approved, third, fourth]));
   });
 
   await t.test('순서, 현황판, 초기화 확인, 오래된 조작과 종료 후 접근 차단', async () => {
@@ -349,17 +392,25 @@ test('졸업 네컷 권한과 동시성', { skip: !host && 'FIRESTORE_EMULATOR_H
     await assert.rejects(second.api.admin(version, { type: 'queue', command: { type: 'start' } }, names));
     const first = await a.get('views', 'board');
     assert.equal(first.cards.length, 3);
-    assert.deepEqual(first.cards[0].labels, ['학○○', '학○○']);
+    assert.deepEqual(first.cards[0].labels, ['학○○', '학○○', '학○○']);
+    assert.equal(first.waiting.at(-1), fourth);
+    await assert.rejects(queue('cancel', { id: third }), /2인조/);
     await assert.rejects(review('reject', approved));
     await queue('finish', { id: first.current });
     assert.equal((await b.get('views', 'board')).current, first.waiting[0]);
+    for (const id of first.waiting.slice(0, -1)) await queue('finish', { id });
+    const final = await a.get('views', 'board');
+    assert.equal(final.current, fourth);
+    assert.deepEqual(final.cards[0].labels, ['학○○', '학○○']);
+    await assert.rejects(queue('undo', { id: approved }), /네 번째/);
+    await queue('finish', { id: fourth });
     await assert.rejects(queue('reset'));
     await queue('reset', { confirmed: true });
     await config({ enabled: false });
     await denied(a.get('views', 'board'));
     await denied(a.get('requests', approved));
     await denied(b.get('schedules', 'b'));
-    assert.equal((await teacher.get()).teams.length, 5);
+    assert.equal((await teacher.get()).teams.length, 6);
     assert.deepEqual((await school.collection('players').get()).docs.map(d => d.data()), original);
   });
 

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Checks } from './TeamSetup';
-import { activeRequest, changedStudents, inspectTeams, memberNames, teamName } from './model';
-import { inProgress, teamNumber } from './queue';
+import { activeRequest, changedStudents, inspectTeams, isPair, memberNames, teamName } from './model';
+import { inProgress, queueIssue, teamNumber } from './queue';
 
 function Timing({ event, busy, save }) {
   const [minutes, setMinutes] = useState(String(event.minutes));
@@ -25,6 +25,7 @@ export default function ShootingQueue({ event, names, people, requests, busy, sa
   const pending = requests.filter(activeRequest);
   const changed = changedStudents(event, people);
   const hasOrder = queue.order.length > 0;
+  const orderWarning = hasOrder && queueIssue(queue, teams);
   const teamById = new Map(teams.map(team => [team.id, team]));
   const waiting = queue.waiting.map(id => teamById.get(id));
   const current = teamById.get(queue.current);
@@ -45,7 +46,7 @@ export default function ShootingQueue({ event, names, people, requests, busy, sa
       <div className="grow">
         <strong>
           {hasOrder && <span className="accent">{teamNumber(queue, team.id)} · </span>}
-          {team.name ? (team.kind === 'basic' ? '기본 · ' : '추가 · ') : ''}{teamName(team)}
+          {team.name ? (team.kind === 'basic' ? '기본 · ' : isPair(team) ? '네 번째 2인조 · ' : '추가 · ') : ''}{teamName(team)}
         </strong>
         <small>{memberNames(team.members, names)}</small>
       </div>
@@ -85,7 +86,7 @@ export default function ShootingQueue({ event, names, people, requests, busy, sa
             <button className="main" disabled={busy || !teams.length || !check.valid || !!changed.length} onClick={generate}>
               {hasOrder ? '촬영 순서 다시 생성' : '촬영 순서 생성'}
             </button>
-            <span className="hint">연속 촬영을 줄인 뒤 바로 저장합니다.</span>
+            <span className="hint">연속 촬영을 줄이고 2인조는 뒤에 배치합니다. 두 사람 모두 세 번을 마쳐야 둘이 찍을 수 있습니다.</span>
           </div>
         </>}
       </section>
@@ -96,9 +97,10 @@ export default function ShootingQueue({ event, names, people, requests, busy, sa
             <span className="pill">완료 {queue.done.length} / 전체 {teams.length}팀 · 취소 {queue.canceled.length}팀</span>
           </div>
           {!event.enabled && <p className="warning">학생에게 순서를 안내하고 촬영을 시작하려면 먼저 학생 메뉴를 공개하세요.</p>}
+          {orderWarning && <p className="warning">{orderWarning} {started ? '진행 상태를 초기화하고 편성부터 확인하세요.' : '편성을 확인하고 촬영 순서를 다시 생성하세요.'}</p>}
           {current ? (
             <div className="tile live">
-              <span className="pill live">지금 촬영 중</span>
+              <span className="pill live">{isPair(current) ? '네 번째 촬영 · 2인조' : '지금 촬영 중'}</span>
               <h2>{teamNumber(queue, current.id)} · {teamName(current)}</h2>
               <p>{memberNames(current.members, names)}</p>
               <div className="row actions">
@@ -112,7 +114,7 @@ export default function ShootingQueue({ event, names, people, requests, busy, sa
           ) : waiting.length ? (
             <div className="row between">
               <strong>첫 대기팀 · {teamNumber(queue, waiting[0].id)}</strong>
-              <button className="main" disabled={busy || !event.enabled || !!changed.length} onClick={() => act('start')}>촬영 시작</button>
+              <button className="main" disabled={busy || !event.enabled || !!changed.length || !!orderWarning || !check.valid} onClick={() => act('start')}>촬영 시작</button>
             </div>
           ) : <p className="notice">모든 팀의 촬영 순서가 끝났습니다.</p>}
         </section>
@@ -151,7 +153,7 @@ export default function ShootingQueue({ event, names, people, requests, busy, sa
             </div>
           ))}
         </div>
-        <p className="hint">되돌린 팀은 대기 맨 앞으로 이동합니다. 건너뛴 팀은 대기 맨 뒤에서 다시 촬영합니다.</p>
+        <p className="hint">복원한 2인조는 맨 뒤로, 다른 팀은 맨 앞으로 갑니다. 건너뛴 팀은 같은 학생의 2인조보다 앞에서 다시 촬영합니다.</p>
         <button className="danger" disabled={busy} onClick={() => act('reset')}>촬영 상태 초기화</button>
       </section>}
     </div>

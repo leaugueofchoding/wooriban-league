@@ -105,20 +105,22 @@ export function Picker({ people, value, onChange, bulk, limit, hint, search = tr
   );
 }
 
-export function ExtraForm({ team, leader, people, names, cancel, submit, busy, teacher }) {
+export function ExtraForm({ team, leader, people, names, cancel, submit, busy, teacher, size }) {
   const [members, setMembers] = useState(() => (team?.members || []).filter(id => id !== leader));
   const [name, setName] = useState(team?.name || '');
   const available = people.filter(p => p.id !== leader);
   const unavailable = members.filter(id => !available.some(p => p.id === id));
-  const ready = members.length && members.length <= 4 && !unavailable.length;
+  const friends = size - 1;
+  const ready = members.length === friends && !unavailable.length;
   return (
     <section className="tile">
-      <h3>{team ? '팀 수정' : '추가 촬영팀 만들기'}</h3>
-      <p>대표 {names.get(leader)} · 함께 찍을 친구 {members.length}명 / 최대 4명</p>
+      <h3>{team ? '팀 수정' : '추가 촬영팀 만들기'} · {size === 2 ? '네 번째 2인조' : '3인조'}</h3>
+      <p>대표 {names.get(leader)} · 함께 찍을 친구 {members.length}명 / {friends}명</p>
+      {size === 2 && <p className="notice">두 사람 모두 앞선 세 팀이 확정돼야 동의할 수 있어요.</p>}
       <label>팀 이름
         <input className="grow" maxLength={24} value={name} placeholder="선택 사항" onChange={e => setName(e.target.value)} />
       </label>
-      <Picker people={available} value={members} onChange={setMembers} limit={4} />
+      <Picker people={available} value={members} onChange={setMembers} limit={friends} />
       {unavailable.length > 0 && (
         <button className="danger" onClick={() => setMembers(members.filter(id => !unavailable.includes(id)))}>
           초대할 수 없는 친구 빼기 ({unavailable.length}명)

@@ -2,8 +2,8 @@ import {
   collection, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction, serverTimestamp, where,
 } from 'firebase/firestore';
 import {
-  activeRequest, affectedTeams, answer, approve, changedStudents, emptyQueue, ensure, invitation, isStudent, MAX_EXTRAS,
-  newEvent, requireComplete, reserve, validateInvitation,
+  activeRequest, affectedTeams, answer, approvalIssue, approve, changedStudents, emptyQueue, ensure,
+  extraSizeNotice, invitation, isPair, isStudent, newEvent, nextExtraSize, requireComplete, reserve, validateInvitation,
 } from './model.js';
 import { changeQueue, generateOrder, inProgress, makeBoard } from './queue.js';
 
@@ -76,17 +76,23 @@ export function graduationApi(db, classId, uid, me) {
   }
 
   // 동의하거나 대표로 신청한 팀만 자리를 차지한다. 초대만 받아서는 한도가 줄지 않는다.
-  async function claim(tx, id) {
+  async function claim(tx, id, size, basic) {
     const before = (await read(tx, claims))?.ids || [];
-    if (before.includes(id)) return before;
-    let ids = before;
-    if (ids.length >= MAX_EXTRAS) {
-      // 반려·취소·재편성으로 끝난 동의는 다음 신청 시 반환한다.
-      // 규칙에서도 기존 팀의 실제 동의 여부를 확인하여 유효한 자리를 버리지 못하게 한다.
+    const prior = before.filter(key => key !== id);
+    let accepted = [];
+    if (prior.length) {
+      // 종료되거나 재편성되어 더 이상 볼 수 없는 신청은 제외하고,
+      // 내 앞선 동의·확정만 트랜잭션 안에서 다시 확인한다.
       const visible = await getDocsFromServer(mine);
-      ids = ids.filter(key => visible.docs.some(d => d.id === key && d.data().accepted.includes(me)));
+      const relevant = visible.docs.filter(d => prior.includes(d.id) && d.data().accepted.includes(me));
+      const snapshots = await Promise.all(relevant.map(d => tx.get(d.ref)));
+      accepted = snapshots.filter(s => s.data()?.accepted.includes(me)).map(s => ({ ...s.data(), id: s.id }));
     }
-    tx.set(claims, { ids: reserve(ids, id), last: id });
+    const ids = reserve(accepted.map(t => t.id), id);
+    const expected = nextExtraSize(basic, accepted);
+    const issue = extraSizeNotice(expected, size);
+    ensure(!issue, issue);
+    tx.set(claims, { ids, last: id });
     return before;
   }
 
@@ -114,7 +120,7 @@ export function graduationApi(db, classId, uid, me) {
         const { ids } = await read(tx, directory);
         validateInvitation(me, action.members, ids, [me, ...ids]);
         next = invitation({ ...action, leader: me }, (old?.revision || 0) + 1);
-        observedClaims = await claim(tx, ref.id);
+        observedClaims = await claim(tx, ref.id, next.members.length, personal.basic);
         // 교사의 명단 변경과만 충돌하도록, 모든 학생이 읽는 초대 목록과 분리한다.
         tx.set(submission, { teamId: ref.id, at: serverTimestamp() });
       } else {
@@ -122,7 +128,7 @@ export function graduationApi(db, classId, uid, me) {
         next = answer(old, me, action.type === 'agree');
         if (action.type === 'agree') {
           lastAgreementCount = old.accepted.length;
-          observedClaims = await claim(tx, ref.id);
+          observedClaims = await claim(tx, ref.id, next.members.length, personal.basic);
         }
       }
       tx.set(ref, next);
@@ -181,6 +187,9 @@ export function graduationApi(db, classId, uid, me) {
     const team = await read(tx, ref);
     ensure(team && team.revision === action.revision && team.status !== 'closed', changed);
     if (team.status === 'confirmed') {
+      ensure(team.members.length === 2 || !event.teams.some(t =>
+        isPair(t) && t.members.some(id => team.members.includes(id))),
+      '이 팀에 네 번째 2인조로 확정된 학생이 있습니다. 해당 2인조의 확정을 먼저 취소해 주세요.');
       invalidateQueue(event);
       event.teams = event.teams.filter(t => t.id !== action.id);
     }
@@ -195,6 +204,8 @@ export function graduationApi(db, classId, uid, me) {
       ensure(event.open && event.enabled, '팀을 수정하려면 먼저 신청을 재개해 주세요.');
       const { ids } = await read(tx, directory);
       validateInvitation(team.leader, action.members, ids, event.participantIds);
+      const issue = approvalIssue(event, action);
+      ensure(!issue, issue);
       tx.set(ref, invitation({ ...action, leader: team.leader }, team.revision + 1, true));
     } else {
       tx.set(ref, answer({ ...team, status: 'pending' }, team.leader, false));
@@ -248,7 +259,8 @@ export function graduationApi(db, classId, uid, me) {
           event.queue = emptyQueue(generateOrder(event.teams, action.basicsFirst));
           break;
         case 'queue':
-          event.queue = changeQueue(event.queue, action.command);
+          if (action.command.type === 'start') requireComplete(event);
+          event.queue = changeQueue(event.queue, action.command, event.teams);
           break;
         default:
           throw new Error('지원하지 않는 관리 작업입니다.');

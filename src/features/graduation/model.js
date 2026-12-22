@@ -1,5 +1,46 @@
 export const MAX_EXTRAS = 3;
-export const MAX_MEMBERS = 5;
+export const BASIC_SIZES = [3, 4, 5];
+export const PAIR_NOTICE = '2인조는 두 학생 모두 기본팀과 3인조 두 팀이 확정된 뒤 네 번째로만 촬영할 수 있어요.';
+
+export function isPair(team) {
+  return team?.kind === 'extra' && team.members.length === 2;
+}
+
+export function validTeamSize(team) {
+  return team?.kind === 'basic' ? BASIC_SIZES.includes(team.members.length)
+    : team?.kind === 'extra' && [2, 3].includes(team.members.length);
+}
+
+// 본인의 신청·동의는 자리를 예약한다. 2인조 자격에는 확정된 촬영만 센다.
+export function nextExtraSize(basic, accepted) {
+  if (accepted.length >= MAX_EXTRAS || accepted.some(t => t.members.length !== 3)) return 0;
+  if (!basic || accepted.length < 2) return 3;
+  return validTeamSize(basic) && accepted.every(t => t.status === 'confirmed') ? 2 : 0;
+}
+
+export function extraSizeNotice(expected, actual) {
+  if (actual === expected && (actual === 2 || actual === 3)) return '';
+  if (actual === 2) return PAIR_NOTICE;
+  if (expected === 2) return '네 번째 촬영은 친구 한 명과 2인조로만 신청할 수 있어요.';
+  if (!expected) return '이미 신청한 팀의 승인이나 취소를 기다려 주세요.';
+  return '추가팀은 대표를 포함해 3명으로 구성해 주세요.';
+}
+
+export function teacherExtraSize(event, id, editingId) {
+  const other = event.teams.filter(t => t.id !== editingId && t.members.includes(id));
+  const basic = other.find(t => t.kind === 'basic');
+  const extras = other.filter(t => t.kind === 'extra');
+  if (!basic && extras.length >= 2 && !event.excludedIds.includes(id)) return 0;
+  return nextExtraSize(basic, extras.map(t => ({ ...t, status: 'confirmed' })));
+}
+
+export function approvalIssue(event, team) {
+  for (const id of team.members) {
+    const issue = extraSizeNotice(teacherExtraSize(event, id, team.id), team.members.length);
+    if (issue) return issue;
+  }
+  return '';
+}
 
 export function ensure(condition, message) {
   if (!condition) throw new Error(message);
@@ -39,7 +80,7 @@ export function memberNames(members, names) {
 }
 
 export function teamName(team) {
-  return team.name || (team.kind === 'basic' ? '기본 촬영팀' : '추가 촬영팀');
+  return team.name || (team.kind === 'basic' ? '기본 촬영팀' : isPair(team) ? '네 번째 2인조' : '추가 촬영팀');
 }
 
 export function emptyQueue(order = []) {
@@ -58,7 +99,7 @@ export function inspectTeams(participantIds, excludedIds, teams) {
   const counts = new Map(participantIds.map(id => [id, { basic: 0, extra: 0 }]));
   const invalid = teams.filter(team => {
     const unique = new Set(team.members);
-    let valid = unique.size === team.members.length && unique.size >= 2 && unique.size <= MAX_MEMBERS;
+    let valid = unique.size === team.members.length && validTeamSize(team);
     for (const id of unique) {
       if (!counts.has(id) || !['basic', 'extra'].includes(team.kind)) valid = false;
       else counts.get(id)[team.kind]++;
@@ -69,27 +110,39 @@ export function inspectTeams(participantIds, excludedIds, teams) {
   const duplicates = participantIds.filter(id => counts.get(id).basic > 1);
   const conflicts = excludedIds.filter(id => !counts.has(id) || counts.get(id).basic > 0);
   const excess = participantIds.filter(id => counts.get(id).extra > MAX_EXTRAS);
-  const valid = ![missing, duplicates, conflicts, invalid, excess].some(list => list.length)
+  const wrongRound = participantIds.filter(id => {
+    const { basic, extra } = counts.get(id);
+    const pairs = teams.filter(t => isPair(t) && t.members.includes(id)).length;
+    if (pairs) return pairs !== 1 || basic !== 1 || extra !== 3;
+    return basic + extra > 3;
+  });
+  const valid = ![missing, duplicates, conflicts, invalid, excess, wrongRound].some(list => list.length)
     && new Set(teams.map(t => t.id)).size === teams.length;
-  return { counts, missing, duplicates, conflicts, invalid, excess, valid };
+  return { counts, missing, duplicates, conflicts, invalid, excess, wrongRound, valid };
 }
 
 export function requireComplete(event) {
-  ensure(inspectTeams(event.participantIds, event.excludedIds, event.teams).valid,
-    '기본팀 미배정·중복·제외 학생과 팀별 인원, 추가팀 수를 확인해 주세요.');
+  const check = inspectTeams(event.participantIds, event.excludedIds, event.teams);
+  ensure(!check.wrongRound.length, PAIR_NOTICE);
+  ensure(check.valid, '기본팀 미배정·중복·제외 학생과 팀별 인원, 추가팀 수를 확인해 주세요.');
 }
 
-export function draftBasics(ids, makeId, random = Math.random) {
-  ensure(ids.length !== 1, '기본 촬영에 참여할 학생이 2명 이상 필요합니다.');
+export function basicSizes(total, target = 3) {
+  ensure(BASIC_SIZES.includes(target), '기본팀 인원은 3~5명으로 선택해 주세요.');
+  const count = Math.min(Math.ceil(total / target), Math.floor(total / 3));
+  return Array.from({ length: count }, (_, i) => Math.floor(total / count) + Number(i < total % count));
+}
+
+export function draftBasics(ids, makeId, target = 3, random = Math.random) {
+  ensure(ids.length >= 3, '기본 촬영에 참여할 학생이 3명 이상 필요합니다.');
   const pool = [...ids];
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
-  const count = Math.ceil(pool.length / 4);
-  return Array.from({ length: count }, (_, i) => ({
+  return basicSizes(pool.length, target).map((size, i) => ({
     id: makeId(), kind: 'basic', name: '기본 ' + (i + 1) + '조',
-    members: pool.splice(0, Math.ceil(pool.length / (count - i))),
+    members: pool.splice(0, size),
   }));
 }
 
@@ -98,7 +151,7 @@ export function activeRequest(team) {
 }
 
 export function validateInvitation(leader, members, available, participantIds) {
-  ensure(members.length >= 2 && members.length <= MAX_MEMBERS, '대표를 포함해 2~5명으로 구성해 주세요.');
+  ensure([2, 3].includes(members.length), '추가 촬영은 3명, 네 번째 촬영만 2명으로 구성해 주세요.');
   ensure(members.includes(leader) && new Set(members).size === members.length, '대표를 포함하고 중복된 팀원을 빼 주세요.');
   ensure(members.every(id => participantIds.includes(id) && (id === leader || available.includes(id))),
     '지금 초대할 수 없는 친구가 있어요. 팀원을 다시 골라 주세요.');
@@ -130,9 +183,11 @@ export function answer(team, me, agree) {
 export function approve(event, team) {
   ensure(team.status === 'pending' && team.members.every(id => team.accepted.includes(id)),
     '모든 팀원의 동의가 필요합니다.');
+  const issue = approvalIssue(event, team);
+  ensure(!issue, issue);
   const next = [...event.teams, { kind: 'extra', id: team.id, name: team.name, members: team.members }];
   const check = inspectTeams(event.participantIds, event.excludedIds, next);
-  ensure(!check.invalid.length && !check.excess.length && !check.duplicates.length
+  ensure(!check.invalid.length && !check.excess.length && !check.duplicates.length && !check.wrongRound.length
     && new Set(next.map(t => t.id)).size === next.length, '팀원과 정원, 학생별 추가 촬영 한도를 확인해 주세요.');
   return next;
 }

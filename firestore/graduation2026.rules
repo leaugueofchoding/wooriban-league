@@ -169,9 +169,21 @@ match /graduation2026/{classId} {
   }
 
   match /requests/{teamId} {
-    function hasClaim() {
+    function confirmedTrio(id, me) {
+      let prior = get(requestPath(id)).data;
+      return prior.status == 'confirmed' && prior.members.size() == 3 && me in prior.accepted;
+    }
+    // 대표의 신청과 초대받은 학생의 동의에 같은 기준을 적용한다.
+    // 재편성 전의 신청이나 승인 대기 중인 팀은 네 번째 촬영 자격에 포함하지 않는다.
+    function hasClaim(data) {
       let me = playerId();
-      return teamId in getAfter(/databases/$(database)/documents/graduation2026/$(classId)/claims/$(me)).data.ids;
+      let ids = getAfter(/databases/$(database)/documents/graduation2026/$(classId)/claims/$(me)).data.ids;
+      let others = ids.removeAll([teamId]);
+      let basic = get(/databases/$(database)/documents/graduation2026/$(classId)/schedules/$(me)).data.basic;
+      return teamId in ids && (
+        (data.members.size() == 3 && (others.size() < 2 || basic == null))
+        || (data.members.size() == 2 && others.size() == 2 && basic != null && basic.members.size() >= 3
+          && confirmedTrio(others[0], me) && confirmedTrio(others[1], me)));
     }
     function pending(data) {
       return data.status in ['asking', 'pending'];
@@ -180,14 +192,14 @@ match /graduation2026/{classId} {
       let fields = ['leader', 'members', 'accepted', 'status', 'name', 'revision'];
       return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
         && data.name is string && data.name.size() <= 24 && data.status == 'asking'
-        && data.members is list && data.members.size() >= 2 && data.members.size() <= 5
+        && data.members is list && data.members.size() in [2, 3]
         && data.leader in data.members && data.members.size() == data.members.toSet().size()
         && data.members.hasOnly(eventData().participantIds)
         && data.members.removeAll([data.leader]).hasOnly(get(directoryPath()).data.ids);
     }
     function byLeader(data) {
       return eventData().open && data.leader == playerId() && data.accepted == [playerId()]
-        && validInvitation(data) && hasClaim()
+        && validInvitation(data) && hasClaim(data)
         && getAfter(submissionPath()).data.teamId == teamId
         && getAfter(submissionPath()).data.at == request.time;
     }
@@ -196,7 +208,7 @@ match /graduation2026/{classId} {
         && after.diff(before).affectedKeys().hasOnly(['accepted', 'status'])
         && after.accepted == before.accepted.concat([playerId()])
         && after.status == (after.accepted.size() == before.members.size() ? 'pending' : 'asking')
-        && hasClaim();
+        && hasClaim(after);
     }
     function closes(before, after) {
       return after == { 'leader': before.leader, 'members': [before.leader], 'name': before.name,
@@ -212,7 +224,7 @@ match /graduation2026/{classId} {
         && after.revision == before.revision + 1
         && (closes(before, after)
           || (eventData().enabled && eventData().open && after.accepted == [] && validInvitation(after))
-          || (before.status == 'pending' && before.members.hasOnly(before.accepted)
+          || (before.status == 'pending' && before.members.size() in [2, 3] && before.members.hasOnly(before.accepted)
             && before.members.hasOnly(eventData().participantIds) && after.status == 'confirmed'
             && after.diff(before).affectedKeys().hasOnly(['status', 'revision'])
             && getAfter(eventPath()).data.teams.hasAny([{'kind': 'extra', 'id': teamId,

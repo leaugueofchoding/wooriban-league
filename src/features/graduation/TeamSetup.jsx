@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Picker } from './Common';
 import {
-  affectedTeams, changedStudents, draftBasics, initialSelection, inspectTeams, memberNames, teamName,
+  affectedTeams, BASIC_SIZES, basicSizes, changedStudents, draftBasics, initialSelection, inspectTeams, memberNames, teamName,
 } from './model';
 import { inProgress } from './queue';
 
@@ -68,7 +68,8 @@ export function Checks({ check, names }) {
       {check.missing.length > 0 && <p>미배정 {check.missing.length}명 · {memberNames(check.missing, names)}</p>}
       {check.duplicates.length > 0 && <p>중복 배정 · {memberNames(check.duplicates, names)}</p>}
       {check.conflicts.length > 0 && <p>기본 촬영 제외 확인 · {memberNames(check.conflicts, names)}</p>}
-      {check.invalid.length > 0 && <p>팀당 2~5명 또는 팀원 확인 · {check.invalid.map(teamName).join(', ')}</p>}
+      {check.invalid.length > 0 && <p>기본팀 3~5명 · 추가팀 3명 · 네 번째 2명 규칙과 팀원 확인 · {check.invalid.map(teamName).join(', ')}</p>}
+      {check.wrongRound.length > 0 && <p>네 번째만 2인조로 찍습니다. 추가팀에서 먼저 조정해 주세요 · {memberNames(check.wrongRound, names)}</p>}
       {check.excess.length > 0 && <p>추가팀 3개 초과 · {memberNames(check.excess, names)}</p>}
     </div>
   );
@@ -78,9 +79,13 @@ export function BasicTeams({ event, people, names, save, busy, api }) {
   const saved = event.teams.filter(t => t.kind === 'basic');
   const [teams, setTeams] = useState(saved);
   const [excluded, setExcluded] = useState(event.excludedIds);
+  const [size, setSize] = useState(3);
   const [focus, setFocus] = useState(saved[0]?.id);
   const selected = teams.find(t => t.id === focus);
   const eligible = people.filter(p => !excluded.includes(p.id));
+  const sizes = basicSizes(eligible.length, size);
+  const preview = BASIC_SIZES.map(n => [n, sizes.filter(s => s === n).length])
+    .filter(([, count]) => count).map(([n, count]) => n + '인조 ' + count + '팀').join(' · ');
   const unavailable = event.participantIds.filter(id => !people.some(p => p.id === id) && !excluded.includes(id));
   const check = inspectTeams(event.participantIds, excluded, [...teams, ...event.teams.filter(t => t.kind === 'extra')]);
   const locked = inProgress(event.queue);
@@ -98,7 +103,7 @@ export function BasicTeams({ event, people, names, save, busy, api }) {
 
   function generate() {
     if (teams.length && !window.confirm('현재 편집 중인 기본팀을 새 자동 편성 초안으로 바꿀까요? 확정 전에는 저장되지 않습니다.')) return;
-    const draft = draftBasics(eligible.map(p => p.id), api.makeId);
+    const draft = draftBasics(eligible.map(p => p.id), api.makeId, size);
     setTeams(draft);
     setFocus(draft[0]?.id);
   }
@@ -127,7 +132,7 @@ export function BasicTeams({ event, people, names, save, busy, api }) {
         <h2>기본 촬영팀 편성</h2>
         <span className="pill">{eligible.length}명 · {teams.length}팀 {dirty && '· 저장 전'}</span>
       </div>
-      <p className="hint">팀당 2~5명입니다. 학생별로 한 팀씩 배정하세요. 초안은 이 화면에서만 보이며 확정해야 저장됩니다.</p>
+      <p className="hint">기본은 3명씩 한 팀입니다. 학생마다 한 팀씩 배정한 뒤 확정하면 저장됩니다.</p>
       {unavailable.length > 0 && (
         <div className="warning">
           <p>현재 학급 명단에서 확인할 수 없는 학생이 {unavailable.length}명 있습니다.</p>
@@ -140,8 +145,19 @@ export function BasicTeams({ event, people, names, save, busy, api }) {
         {!locked && <Picker people={people} value={excluded} onChange={exclude} />}
         {excluded.length > 0 && <p>제외 · {memberNames(excluded, names)}</p>}
       </details>
+      <div className="tile">
+        <div className="row between">
+          <label>자동 편성 인원
+            <select value={size} disabled={locked} onChange={e => setSize(Number(e.target.value))}>
+              {BASIC_SIZES.map(n => <option value={n} key={n}>{n}명씩{n === 3 ? ' (기본)' : ''}</option>)}
+            </select>
+          </label>
+          <strong className="accent" aria-live="polite">{preview ? eligible.length + '명 → ' + preview : '3명부터 자동 편성 가능'}</strong>
+        </div>
+        <p className="hint">무작위로 섞고 남는 인원은 다른 팀에 나눠 배정합니다. 2인조는 네 번째 촬영에만 가능합니다.</p>
+      </div>
       <div className="row actions">
-        <button className="navy" onClick={generate} disabled={locked || eligible.length < 2}>자동 편성 초안</button>
+        <button className="navy" onClick={generate} disabled={locked || !sizes.length}>자동 편성 초안</button>
         <button onClick={addTeam} disabled={locked || !eligible.length}>＋ 팀 추가</button>
         <button onClick={reset} disabled={!dirty}>초안 되돌리기</button>
       </div>
@@ -162,7 +178,7 @@ export function BasicTeams({ event, people, names, save, busy, api }) {
             </label>
             <button className="danger" onClick={removeTeam}>초안에서 팀 빼기</button>
           </div>
-          <p>선택한 팀원 {selected.members.length}명 / 5명</p>
+          <p>선택한 팀원 {selected.members.length}명 · 수동 편성은 3~5명</p>
           <Picker people={eligible} value={selected.members} onChange={members => change({ members })} limit={5}
             hint={p => {
               const other = teams.find(t => t.id !== focus && t.members.includes(p.id));

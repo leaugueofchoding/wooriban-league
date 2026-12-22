@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BoardLink, ExtraForm, Feedback, Heading, Status } from './Common';
 import { useAction, useGraduation, useLive } from './useGraduation';
-import { activeRequest, memberNames, MAX_EXTRAS, teamName } from './model';
+import { activeRequest, extraSizeNotice, isPair, memberNames, MAX_EXTRAS, nextExtraSize, teamName } from './model';
 import { position, teamNumber } from './queue';
 import { Stage } from './styles';
 
@@ -12,7 +12,9 @@ function Schedule({ teams, board, names, openExtras }) {
   const ahead = upcoming ? position(board, upcoming).ahead : null;
   // 촬영 도중 번호는 유지되므로 실제로 돌아올 차례부터 안내한다.
   const sequence = [...remaining, ...board.done, ...board.canceled];
-  const sorted = [...teams].sort((a, b) => sequence.indexOf(a.id) - sequence.indexOf(b.id));
+  // 순서 생성 전에는 신청 문서 ID 순서와 무관하게 2인조를 마지막에 표시한다.
+  const sorted = [...teams].sort((a, b) => sequence.indexOf(a.id) - sequence.indexOf(b.id)
+    || Number(isPair(a)) - Number(isPair(b)));
   const finished = board.order.length > 0 && !board.current && !board.waiting.length;
   return (
     <>
@@ -41,7 +43,7 @@ function Schedule({ teams, board, names, openExtras }) {
               <div className="row between">
                 <strong>
                   {board.order.includes(team.id) && teamNumber(board, team.id) + ' · '}
-                  {team.kind === 'basic' ? '기본 촬영' : '추가 촬영'}
+                  {team.kind === 'basic' ? '기본 촬영' : isPair(team) ? '네 번째 촬영 · 2인조' : '추가 촬영 · ' + team.members.length + '인조'}
                 </strong>
                 <span className={'pill' + (pos.ahead === 0 ? ' live' : '')}>{pos.label}</span>
               </div>
@@ -58,13 +60,15 @@ function Schedule({ teams, board, names, openExtras }) {
   );
 }
 
-function Extras({ me, requests, names, directory, players, open, api }) {
+function Extras({ me, requests, basic, names, directory, players, open, api }) {
   const [form, setForm] = useState(null);
   const action = useAction();
   const muted = !directory.ids.includes(me.id);
   const candidates = players.filter(p => directory.ids.includes(p.id));
-  const participating = requests.filter(t => t.accepted.includes(me.id)).length;
+  const reserved = requests.filter(t => t.accepted.includes(me.id));
+  const participating = reserved.length;
   const full = participating >= MAX_EXTRAS;
+  const nextSize = nextExtraSize(basic, reserved);
   const pending = requests.filter(activeRequest).sort((a, b) =>
     Number(a.accepted.includes(me.id)) - Number(b.accepted.includes(me.id)));
   const closed = requests.filter(t => t.status === 'closed' && t.leader === me.id);
@@ -84,8 +88,8 @@ function Extras({ me, requests, names, directory, players, open, api }) {
     return send(data, agree ? '참여에 동의했어요.' : '신청이 종료됐어요.');
   }
 
-  function editor(team) {
-    return <ExtraForm key={team?.id || 'new'} leader={me.id} team={team} people={candidates} names={names}
+  function editor(size, team) {
+    return <ExtraForm key={(team?.id || 'new') + size} size={size} leader={me.id} team={team} people={candidates} names={names}
       busy={action.busy} cancel={() => setForm(null)} submit={values => apply(values, team)} />;
   }
 
@@ -96,7 +100,7 @@ function Extras({ me, requests, names, directory, players, open, api }) {
           <h2>추가 촬영 신청</h2>
           <span className={'pill' + (open ? ' live' : '')}>{open ? '신청 가능' : '신청 마감'}</span>
         </div>
-        <p>찍고 싶은 친구 1~4명과 먼저 이야기하고, 대표 한 명만 신청해 주세요.</p>
+        <p>추가 촬영은 세 번째까지 친구 두 명과 함께 찍어요. 둘이서 찍는 사진은 두 사람 모두 네 번째일 때만 가능해요.</p>
         <p className="hint">내가 신청하거나 동의한 추가팀 {participating}개 / 최대 3개 · 확정된 팀만 촬영 횟수에 들어가요.</p>
         <label>
           <input type="checkbox" checked={muted} disabled={action.busy}
@@ -106,7 +110,10 @@ function Extras({ me, requests, names, directory, players, open, api }) {
         {muted && <p className="hint">새 초대 대상에서 빠져요. 이미 받은 초대와 내 팀은 그대로예요.</p>}
         {!open ? <p className="notice">지금은 새 신청과 동의가 마감됐어요. 추가로 원하는 변경이 있다면 선생님께 말씀해 주세요.</p> :
           full ? <p className="notice">추가팀 자리를 모두 사용했어요.</p> :
-            form === 'new' ? editor() : <button className="main" disabled={action.busy} onClick={() => setForm('new')}>＋ 추가 촬영팀 만들기</button>}
+          !nextSize ? <p className="notice">먼저 신청한 팀이 확정될 때까지 기다려 주세요.</p> :
+            form === 'new' ? editor(nextSize) : <button className="main" disabled={action.busy} onClick={() => setForm('new')}>
+              {nextSize === 2 ? '＋ 네 번째 2인조 만들기' : '＋ 추가 촬영팀 만들기 · 3인조'}
+            </button>}
       </section>
       <section className="panel stack">
         <h2>초대와 신청 내역</h2>
@@ -114,6 +121,8 @@ function Extras({ me, requests, names, directory, players, open, api }) {
         {pending.map(team => {
           const accepted = team.accepted.includes(me.id);
           const leader = team.leader === me.id;
+          const editSize = nextExtraSize(basic, reserved.filter(t => t.id !== team.id));
+          const issue = extraSizeNotice(editSize, team.members.length);
           return (
             <article className="tile" key={team.id}>
               <div className="row between">
@@ -124,10 +133,11 @@ function Extras({ me, requests, names, directory, players, open, api }) {
               </div>
               <p>{memberNames(team.members, names)}</p>
               <small>{leader ? '내가 대표인 팀' : '대표 ' + names.get(team.leader)} · {team.members.length}명</small>
-              {open && leader && form?.id === team.id && form.revision === team.revision ? editor(team) : (
+              {issue && !full && <p className="warning">{issue}</p>}
+              {open && leader && !!editSize && form?.id === team.id && form.revision === team.revision ? editor(editSize, team) : (
                 <div className="row actions">
-                  {!accepted && <button className="main" disabled={action.busy || full || !open} onClick={() => reply(team, true)}>참여 동의</button>}
-                  {leader && open && <button disabled={action.busy || (full && !accepted)} onClick={() => setForm(team)}>신청 수정</button>}
+                  {!accepted && <button className="main" disabled={action.busy || full || !!issue || !open} onClick={() => reply(team, true)}>참여 동의</button>}
+                  {leader && open && <button disabled={action.busy || !editSize} onClick={() => setForm(team)}>신청 수정</button>}
                   <button className="danger" disabled={action.busy} onClick={() => reply(team, false)}>
                     {leader ? '신청 취소' : accepted ? '참여 취소' : '거절'}
                   </button>
@@ -179,7 +189,7 @@ export default function GraduationPage() {
         <button aria-pressed={!extra} onClick={() => setExtra(false)}>내 촬영 일정</button>
         <button aria-pressed={extra} onClick={() => setExtra(true)}>추가 촬영{invitations > 0 && ' · 초대 ' + invitations}</button>
       </nav>
-      {extra ? <Extras me={me} api={api} players={players} requests={mine.value} names={names}
+      {extra ? <Extras me={me} api={api} players={players} requests={mine.value} basic={schedule.value.basic} names={names}
         directory={directory.value} open={settings.value.open} /> :
         <Schedule teams={teams} board={board.value} names={names} openExtras={() => setExtra(true)} />}
     </Stage>

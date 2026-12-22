@@ -3,7 +3,7 @@ import { BoardLink, ExtraForm, Feedback, Heading, Status } from './Common';
 import { BasicTeams, Roster } from './TeamSetup';
 import ShootingQueue from './ShootingQueue';
 import { useAction, useGraduation, useLive } from './useGraduation';
-import { inspectTeams, isStudent, memberNames, sortByName, teamName } from './model';
+import { approvalIssue, inspectTeams, isPair, isStudent, memberNames, sortByName, teacherExtraSize, teamName } from './model';
 import { inProgress } from './queue';
 import { Stage } from './styles';
 
@@ -41,6 +41,7 @@ function ExtraReview({ event, people, names, requests, directory, save, busy }) 
   const shown = Object.keys(labels).flatMap(key => active.filter(t =>
     t.status === key && (filter === 'all' || filter === key)));
   const locked = inProgress(event.queue);
+  const editSize = editing && teacherExtraSize(event, editing.leader, editing.id);
 
   async function review(team, type, changes = {}) {
     if (type === 'reject' && !window.confirm(team.status === 'confirmed'
@@ -61,41 +62,48 @@ function ExtraReview({ event, people, names, requests, directory, save, busy }) 
           ))}
         </select>
       </div>
-      <p className="hint">전원이 동의한 팀만 승인할 수 있습니다. 팀원을 바꾸면 기존 동의와 확정이 해제됩니다.</p>
+      <p className="hint">3인조를 먼저 승인하세요. 기본팀과 3인조 두 팀이 모두 확정된 두 학생만 네 번째에 2인조로 찍을 수 있습니다. 수정하면 모두 다시 동의해야 합니다.</p>
       {locked ? <p className="warning">촬영 진행 중에는 확정팀을 변경하거나 새로 승인할 수 없습니다.</p> :
         event.queue.order.length > 0 && <p className="warning">확정팀이 달라지면 대기표를 다시 생성해야 합니다.</p>}
       {!shown.length && <div className="tile">표시할 추가팀이 없습니다.</div>}
-      {shown.map(team => (
-        <article key={team.id} className="tile">
-          <div className="row between">
-            <h3>{teamName(team)} · {team.members.length}명</h3>
-            <span className={'pill ' + (team.status === 'pending' ? 'wait' : 'live')}>{labels[team.status]}</span>
-          </div>
-          <p>{memberNames(team.members, names)}</p>
-          <p className="hint">대표 {names.get(team.leader)} · 동의 {team.accepted.length} / {team.members.length}명</p>
-          {event.open && editing?.id === team.id && editing.revision === team.revision ?
-            <ExtraForm teacher leader={team.leader} team={team} names={names} busy={busy}
-              people={people.filter(p => directory.ids.includes(p.id))} cancel={() => setEditing(null)}
-              submit={changes => review(team, 'edit', changes)} /> :
-            <div className="row actions">
-              {team.status === 'pending' && <button className="main" disabled={busy || locked}
-                onClick={() => review(team, 'approve')}>승인</button>}
-              <button disabled={busy || !event.open || (locked && team.status === 'confirmed')}
-                onClick={() => setEditing(team)}>수정</button>
-              <button className="danger" disabled={busy || (locked && team.status === 'confirmed')}
-                onClick={() => review(team, 'reject')}>{team.status === 'confirmed' ? '확정 취소' : '반려'}</button>
-            </div>}
-        </article>
-      ))}
+      {shown.map(team => {
+        const issue = approvalIssue(event, team);
+        return (
+          <article key={team.id} className="tile">
+            <div className="row between">
+              <h3>{isPair(team) && team.name ? '네 번째 2인조 · ' : ''}{teamName(team)} · {team.members.length}명</h3>
+              <span className={'pill ' + (team.status === 'pending' ? 'wait' : 'live')}>{labels[team.status]}</span>
+            </div>
+            <p>{memberNames(team.members, names)}</p>
+            <p className="hint">대표 {names.get(team.leader)} · 동의 {team.accepted.length} / {team.members.length}명</p>
+            {issue && (team.status !== 'confirmed' || isPair(team) || team.members.length > 3) && <p className="warning">{issue}</p>}
+            {event.open && !!editSize && editing?.id === team.id && editing.revision === team.revision ?
+              <ExtraForm teacher size={editSize} leader={team.leader} team={team} names={names} busy={busy}
+                people={people.filter(p => directory.ids.includes(p.id) && teacherExtraSize(event, p.id, team.id) === editSize)}
+                cancel={() => setEditing(null)}
+                submit={changes => review(team, 'edit', changes)} /> :
+              <div className="row actions">
+                {team.status === 'pending' && <button className="main" disabled={busy || locked || !!issue}
+                  onClick={() => review(team, 'approve')}>승인</button>}
+                <button disabled={busy || !event.open || !teacherExtraSize(event, team.leader, team.id) || (locked && team.status === 'confirmed')}
+                  onClick={() => setEditing(team)}>수정</button>
+                <button className="danger" disabled={busy || (locked && team.status === 'confirmed')}
+                  onClick={() => review(team, 'reject')}>{team.status === 'confirmed' ? '확정 취소' : '반려'}</button>
+              </div>}
+          </article>
+        );
+      })}
     </section>
   );
 }
 
 function Statistics({ event, names }) {
   const { counts } = inspectTeams(event.participantIds, event.excludedIds, event.teams);
+  const pairs = event.teams.filter(isPair).length;
   return (
     <details className="panel">
       <summary>학생별 촬영 횟수 · 확정 {event.teams.length}팀</summary>
+      <p>네 번째 2인조 {pairs}팀 · {pairs * 2}명</p>
       <p className="hint">교사만 볼 수 있습니다. 신청과 동의 중인 팀은 세지 않습니다.</p>
       <table>
         <thead><tr><th>학생</th><th>기본</th><th>추가</th><th>합계</th></tr></thead>
